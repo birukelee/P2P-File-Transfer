@@ -70,6 +70,7 @@
       border-radius: 10px;
       cursor: pointer;
       font-size: 0.82rem;
+      white-space: nowrap;
     }
 
     .icon-btn.active {
@@ -95,6 +96,29 @@
       color: var(--muted);
       gap: 0.5rem;
       flex-wrap: wrap;
+    }
+
+    .room-bar {
+      display: flex;
+      gap: 0.5rem;
+      align-items: center;
+      margin-top: -0.4rem;
+    }
+
+    .room-input {
+      flex: 1;
+      min-width: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 0.48rem 0.7rem;
+      border-radius: 10px;
+      font-size: 0.85rem;
+      outline: none;
+    }
+
+    .room-input:focus {
+      border-color: var(--accent);
     }
 
     .badge {
@@ -288,6 +312,17 @@
       <span id="networkStatus">Detecting network...</span>
     </div>
 
+    <div class="card room-bar">
+      <input
+        id="roomCodeInput"
+        class="room-input"
+        type="text"
+        maxlength="12"
+        placeholder="Room code (e.g. 4829) — leave blank for IP"
+      />
+      <button class="icon-btn" id="joinRoomBtn" type="button">Join Room</button>
+    </div>
+
     <div class="card">
       <div class="dropzone" id="dropzone">
         <p id="fileLabel">Click or drag files here to select</p>
@@ -314,7 +349,7 @@
 
     <div class="section-title">Devices on Your Network</div>
     <div id="peersList">
-      <div class="empty-state">Open this page on another device on the same Wi-Fi...</div>
+      <div class="empty-state">Enter the same room code on both devices or open on the same network...</div>
     </div>
   </div>
 
@@ -353,6 +388,8 @@
     const fileInput = document.getElementById('fileInput');
     const cancelBtn = document.getElementById('cancelBtn');
     const motionBtn = document.getElementById('motionBtn');
+    const roomCodeInput = document.getElementById('roomCodeInput');
+    const joinRoomBtn = document.getElementById('joinRoomBtn');
 
     dropzone.onclick = () => fileInput.click();
     dropzone.ondragover = (e) => { e.preventDefault(); dropzone.classList.add('dragover'); };
@@ -367,6 +404,11 @@
     };
 
     cancelBtn.onclick = () => cancelCurrentTransfer(true);
+
+    joinRoomBtn.onclick = () => joinRoom(roomCodeInput.value);
+    roomCodeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') joinRoom(roomCodeInput.value);
+    });
 
     function formatBytesMB(bytes) {
       return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
@@ -403,7 +445,6 @@
       }[c]));
     }
 
-    // Shake-to-Send Setup
     function updateShakeHint() {
       const hint = document.getElementById('shakeHint');
       if (!selectedFiles.length) {
@@ -411,7 +452,7 @@
         return;
       }
       if (!currentPeers.length) {
-        hint.textContent = 'Waiting for another device on your network to shake & send...';
+        hint.textContent = 'Waiting for another device in the same room to shake & send...';
         return;
       }
       const targetLabel = currentPeers[0].label;
@@ -430,7 +471,6 @@
       const y = acc.y || 0;
       const z = acc.z || 0;
 
-      // Net acceleration magnitude; gravity (~9.8) is subtracted when using accelerationIncludingGravity
       const rawMag = Math.sqrt(x * x + y * y + z * z);
       const hasGravity = !event.acceleration || event.acceleration.x === null;
       const magnitude = hasGravity ? Math.abs(rawMag - 9.81) : rawMag;
@@ -480,15 +520,41 @@
       }
     }
 
-    async function initSignaling() {
+    async function joinRoom(customCode = '') {
+      const cleaned = customCode.trim().replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
       let roomName = 'lan-default';
-      try {
-        const res = await fetch('https://api.ipify.org?format=json');
-        const { ip } = await res.json();
-        roomName = `lan-${ip.replace(/[^a-zA-Z0-9]/g, '-')}`;
-        document.getElementById('networkStatus').textContent = `Room: ${ip}`;
-      } catch {
-        document.getElementById('networkStatus').textContent = 'Room: Shared';
+
+      document.getElementById('networkStatus').textContent = 'Connecting room...';
+
+      if (cleaned) {
+        roomName = `lan-room-${cleaned}`;
+        document.getElementById('networkStatus').textContent = `Room: CODE-${cleaned}`;
+      } else {
+        try {
+          const res = await fetch('https://api.ipify.org?format=json');
+          const { ip } = await res.json();
+          roomName = `lan-${ip.replace(/[^a-zA-Z0-9]/g, '-')}`;
+          document.getElementById('networkStatus').textContent = `Room: ${ip}`;
+        } catch {
+          document.getElementById('networkStatus').textContent = 'Room: Shared';
+        }
+      }
+
+      // Close any existing peer connections when switching rooms
+      Object.keys(dataChannels).forEach(id => {
+        try { dataChannels[id].close(); } catch {}
+        delete dataChannels[id];
+      });
+      Object.keys(connections).forEach(id => {
+        try { connections[id].close(); } catch {}
+        delete connections[id];
+      });
+      currentPeers = [];
+      renderPeers({});
+
+      if (channel) {
+        await sb.removeChannel(channel);
+        channel = null;
       }
 
       channel = sb.channel(roomName, {
@@ -496,8 +562,7 @@
       });
 
       channel.on('presence', { event: 'sync' }, () => {
-        const state = channel.presenceState();
-        renderPeers(state);
+        renderPeers(channel.presenceState());
       });
 
       channel.on('broadcast', { event: 'signal' }, async ({ payload }) => {
@@ -527,6 +592,7 @@
     }
 
     function sendSignal(target, data) {
+      if (!channel) return;
       channel.send({
         type: 'broadcast',
         event: 'signal',
@@ -543,7 +609,7 @@
       updateShakeHint();
 
       if (currentPeers.length === 0) {
-        list.innerHTML = `<div class="empty-state">Open this page on another device on the same Wi-Fi...</div>`;
+        list.innerHTML = `<div class="empty-state">Open this page on another device and join the same room code...</div>`;
         return;
       }
 
@@ -551,7 +617,7 @@
         <div class="peer-item">
           <div class="peer-info">
             <strong>${escapeHtml(peer.label)}</strong>
-            <small>Connected via Local Network</small>
+            <small>Connected in Room</small>
           </div>
           <button class="send-btn" onclick="sendFilesBatch('${peer.id}')" ${selectedFiles.length ? '' : 'disabled'}>
             Send (${selectedFiles.length || 0})
@@ -888,7 +954,12 @@
     });
 
     initShakeDetection();
-    initSignaling();
+
+    const urlRoom = new URLSearchParams(window.location.search).get('room') || '';
+    if (urlRoom) {
+      roomCodeInput.value = urlRoom;
+    }
+    joinRoom(urlRoom);
   </script>
 </body>
 </html>
