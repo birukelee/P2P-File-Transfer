@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LAN Drop — Local P2P Transfer</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --surface: rgba(255, 255, 255, 0.04);
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --danger: #ef4444;
+      --danger-hover: #dc2626;
+      --success: #10b981;
+    }
+
+    [data-theme="light"] {
+      --bg: #f8fafc;
+      --surface: rgba(255, 255, 255, 0.85);
+      --border: rgba(0, 0, 0, 0.08);
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --danger: #dc2626;
+      --danger-hover: #b91c1c;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 2rem 1rem;
+      transition: background 0.2s, color 0.2s;
+    }
+
+    .container { width: 100%; max-width: 540px; }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 1.5rem;
+    }
+
+    h1 { font-size: 1.35rem; font-weight: 600; letter-spacing: -0.02em; }
+
+    .icon-btn {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 0.45rem 0.75rem;
+      border-radius: 10px;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+
+    .card {
+      background: var(--surface);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 1.25rem;
+      margin-bottom: 1rem;
+    }
+
+    .identity-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      color: var(--text);
+      font-weight: 500;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--success);
+    }
+
+    .dropzone {
+      border: 1.5px dashed var(--border);
+      border-radius: 12px;
+      padding: 2rem 1rem;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.2s, background 0.2s;
+    }
+
+    .dropzone:hover, .dropzone.dragover {
+      border-color: var(--accent);
+      background: rgba(59, 130, 246, 0.06);
+    }
+
+    .dropzone p { font-size: 0.95rem; margin-bottom: 0.35rem; }
+    .dropzone span { font-size: 0.8rem; color: var(--muted); }
+
+    .section-title {
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin: 1.5rem 0 0.75rem;
+    }
+
+    .peer-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0.9rem 1rem;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      margin-bottom: 0.6rem;
+    }
+
+    .peer-info strong { display: block; font-size: 0.95rem; }
+    .peer-info small { color: var(--muted); font-size: 0.78rem; }
+
+    .send-btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      padding: 0.5rem 1rem;
+      border-radius: 10px;
+      font-weight: 500;
+      font-size: 0.85rem;
+      cursor: pointer;
+    }
+
+    .send-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .send-btn:not(:disabled):hover { background: var(--accent-hover); }
+
+    .progress-wrap {
+      margin-top: 1.15rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+      display: none;
+    }
+
+    .progress-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 0.5rem;
+    }
+
+    .progress-title {
+      font-size: 0.85rem;
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .cancel-btn {
+      background: transparent;
+      color: var(--danger);
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      padding: 0.28rem 0.65rem;
+      border-radius: 8px;
+      font-size: 0.78rem;
+      font-weight: 500;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .cancel-btn:hover {
+      background: var(--danger);
+      color: #fff;
+    }
+
+    progress {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      overflow: hidden;
+      appearance: none;
+    }
+    progress::-webkit-progress-bar { background: var(--border); }
+    progress::-webkit-progress-value { background: var(--accent); }
+
+    .progress-stats {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-top: 0.45rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 1.5rem;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>LAN Drop</h1>
+      <button class="icon-btn" id="themeToggle">Light Mode</button>
+    </header>
+
+    <div class="card identity-bar">
+      <div class="badge"><span class="dot"></span> <span id="myName">Initializing...</span></div>
+      <span id="networkStatus">Detecting network...</span>
+    </div>
+
+    <div class="card">
+      <div class="dropzone" id="dropzone">
+        <p id="fileLabel">Click or drag a file here to select</p>
+        <span id="fileMeta">Direct P2P transfer over local Wi-Fi</span>
+        <input type="file" id="fileInput" hidden />
+      </div>
+
+      <div class="progress-wrap" id="progressWrap">
+        <div class="progress-top">
+          <span class="progress-title" id="progressText">Transferring...</span>
+          <button class="cancel-btn" id="cancelBtn" type="button">Cancel</button>
+        </div>
+        <progress id="progressBar" value="0" max="100"></progress>
+        <div class="progress-stats">
+          <span id="progressSpeed">0.00 MB/s</span>
+          <span id="progressEta">ETA: --</span>
+          <span id="progressPercent">0%</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="section-title">Devices on Your Network</div>
+    <div id="peersList">
+      <div class="empty-state">Open this page on another device on the same Wi-Fi...</div>
+    </div>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'https://uvfyhrmjbbhbkculsdlw.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_kjOhLxX70kpx2dwUvR-WqA_a07HPxsN';
+
+    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+    const deviceType = isMobile ? 'Mobile' : 'Desktop';
+    const myId = crypto.randomUUID().slice(0, 6).toUpperCase();
+    const myLabel = `${deviceType}-${myId}`;
+    document.getElementById('myName').textContent = myLabel;
+
+    let selectedFile = null;
+    let channel = null;
+    const connections = {};
+    const dataChannels = {};
+    const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+
+    // Active transfer tracking
+    let activeTransfer = null; // { role: 'send' | 'receive', peerId, totalBytes, transferredBytes, lastTime, lastBytes, smoothedSpeed, cancelled }
+
+    const themeBtn = document.getElementById('themeToggle');
+    themeBtn.onclick = () => {
+      const root = document.documentElement;
+      const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      themeBtn.textContent = next === 'dark' ? 'Light Mode' : 'Dark Mode';
+    };
+
+    const dropzone = document.getElementById('dropzone');
+    const fileInput = document.getElementById('fileInput');
+    const cancelBtn = document.getElementById('cancelBtn');
+
+    dropzone.onclick = () => fileInput.click();
+    dropzone.ondragover = (e) => { e.preventDefault(); dropzone.classList.add('dragover'); };
+    dropzone.ondragleave = () => dropzone.classList.remove('dragover');
+    dropzone.ondrop = (e) => {
+      e.preventDefault();
+      dropzone.classList.remove('dragover');
+      if (e.dataTransfer.files.length) handleFileSelect(e.dataTransfer.files[0]);
+    };
+    fileInput.onchange = (e) => {
+      if (e.target.files.length) handleFileSelect(e.target.files[0]);
+    };
+
+    cancelBtn.onclick = () => cancelCurrentTransfer(true);
+
+    function handleFileSelect(file) {
+      selectedFile = file;
+      const sizeMB = (file.size / (1024 * 1024)).toFixed(2);
+      document.getElementById('fileLabel').textContent = file.name;
+      document.getElementById('fileMeta').textContent = `${sizeMB} MB • Ready to send`;
+      document.querySelectorAll('.send-btn').forEach(btn => btn.disabled = false);
+    }
+
+    async function initSignaling() {
+      let roomName = 'lan-default';
+      try {
+        const res = await fetch('https://api.ipify.org?format=json');
+        const { ip } = await res.json();
+        roomName = `lan-${ip.replace(/[^a-zA-Z0-9]/g, '-')}`;
+        document.getElementById('networkStatus').textContent = `Room: ${ip}`;
+      } catch {
+        document.getElementById('networkStatus').textContent = 'Room: Shared';
+      }
+
+      channel = sb.channel(roomName, {
+        config: { presence: { key: myId } }
+      });
+
+      channel.on('presence', { event: 'sync' }, () => {
+        const state = channel.presenceState();
+        renderPeers(state);
+      });
+
+      channel.on('broadcast', { event: 'signal' }, async ({ payload }) => {
+        if (payload.target !== myId) return;
+        const sender = payload.sender;
+
+        if (payload.type === 'offer') {
+          const pc = createPeerConnection(sender);
+          await pc.setRemoteDescription(new RTCSessionDescription(payload.offer));
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          sendSignal(sender, { type: 'answer', answer });
+        }
+        else if (payload.type === 'answer') {
+          await connections[sender]?.setRemoteDescription(new RTCSessionDescription(payload.answer));
+        }
+        else if (payload.type === 'ice') {
+          await connections[sender]?.addIceCandidate(new RTCIceCandidate(payload.candidate));
+        }
+      });
+
+      channel.subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          await channel.track({ id: myId, label: myLabel });
+        }
+      });
+    }
+
+    function sendSignal(target, data) {
+      channel.send({
+        type: 'broadcast',
+        event: 'signal',
+        payload: { sender: myId, target, ...data }
+      });
+    }
+
+    function renderPeers(presenceState) {
+      const list = document.getElementById('peersList');
+      const peers = Object.values(presenceState)
+        .flat()
+        .filter(p => p.id !== myId);
+
+      if (peers.length === 0) {
+        list.innerHTML = `<div class="empty-state">Open this page on another device on the same Wi-Fi...</div>`;
+        return;
+      }
+
+      list.innerHTML = peers.map(peer => `
+        <div class="peer-item">
+          <div class="peer-info">
+            <strong>${peer.label}</strong>
+            <small>Connected via Local Network</small>
+          </div>
+          <button class="send-btn" onclick="sendFile('${peer.id}')" ${selectedFile ? '' : 'disabled'}>
+            Send File
+          </button>
+        </div>
+      `).join('');
+    }
+
+    function createPeerConnection(peerId) {
+      if (connections[peerId]) connections[peerId].close();
+      const pc = new RTCPeerConnection(rtcConfig);
+      connections[peerId] = pc;
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate) sendSignal(peerId, { type: 'ice', candidate: e.candidate });
+      };
+
+      pc.ondatachannel = (e) => setupDataChannel(peerId, e.channel);
+      return pc;
+    }
+
+    function formatDuration(seconds) {
+      if (!isFinite(seconds) || seconds < 0) return 'ETA: --';
+      const s = Math.ceil(seconds);
+      if (s < 60) return `ETA: ${s}s`;
+      const mins = Math.floor(s / 60);
+      const rem = s % 60;
+      if (mins < 60) return `ETA: ${mins}m ${rem}s`;
+      const hrs = Math.floor(mins / 60);
+      return `ETA: ${hrs}h ${mins % 60}m`;
+    }
+
+    function startTransferMetric(role, peerId, totalBytes) {
+      const now = performance.now();
+      activeTransfer = {
+        role,
+        peerId,
+        totalBytes,
+        transferredBytes: 0,
+        lastTime: now,
+        lastBytes: 0,
+        smoothedSpeed: null,
+        cancelled: false
+      };
+      updateProgress(true, '', 0, 0, Infinity);
+    }
+
+    function tickTransferMetric(label, transferredBytes) {
+      if (!activeTransfer || activeTransfer.cancelled) return;
+      const now = performance.now();
+      const elapsedSec = (now - activeTransfer.lastTime) / 1000;
+      const pct = activeTransfer.totalBytes > 0
+        ? Math.min(100, (transferredBytes / activeTransfer.totalBytes) * 100)
+        : 0;
+
+      let speed = activeTransfer.smoothedSpeed ?? 0;
+      if (elapsedSec >= 0.15) {
+        const deltaBytes = Math.max(0, transferredBytes - activeTransfer.lastBytes);
+        const instantSpeed = deltaBytes / elapsedSec; // bytes/sec
+        speed = activeTransfer.smoothedSpeed === null
+          ? instantSpeed
+          : (activeTransfer.smoothedSpeed * 0.75) + (instantSpeed * 0.25);
+
+        activeTransfer.smoothedSpeed = speed;
+        activeTransfer.lastTime = now;
+        activeTransfer.lastBytes = transferredBytes;
+      }
+
+      const remainingBytes = Math.max(0, activeTransfer.totalBytes - transferredBytes);
+      const etaSec = speed > 1024 ? remainingBytes / speed : Infinity;
+      activeTransfer.transferredBytes = transferredBytes;
+
+      updateProgress(true, label, pct, speed, etaSec);
+    }
+
+    function cancelCurrentTransfer(notifyPeer) {
+      if (!activeTransfer) {
+        updateProgress(false);
+        return;
+      }
+
+      const { peerId, role } = activeTransfer;
+      activeTransfer.cancelled = true;
+
+      if (notifyPeer) {
+        const dc = dataChannels[peerId];
+        if (dc && dc.readyState === 'open') {
+          try { dc.send(JSON.stringify({ type: 'cancel' })); } catch {}
+        }
+      }
+
+      if (dataChannels[peerId]) {
+        try { dataChannels[peerId].close(); } catch {}
+        delete dataChannels[peerId];
+      }
+      if (connections[peerId]) {
+        try { connections[peerId].close(); } catch {}
+        delete connections[peerId];
+      }
+
+      activeTransfer = null;
+      updateProgress(false);
+      document.getElementById('fileMeta').textContent =
+        selectedFile
+          ? `${(selectedFile.size / (1024 * 1024)).toFixed(2)} MB • ${role === 'send' ? 'Transfer cancelled' : 'Ready to send'}`
+          : 'Transfer cancelled';
+    }
+
+    function setupDataChannel(peerId, dc) {
+      dataChannels[peerId] = dc;
+      dc.binaryType = 'arraybuffer';
+
+      let buffers = [];
+      let meta = null;
+      let received = 0;
+
+      dc.onclose = () => {
+        if (activeTransfer && activeTransfer.peerId === peerId && activeTransfer.role === 'receive') {
+          cancelCurrentTransfer(false);
+        }
+      };
+
+      dc.onmessage = (e) => {
+        if (typeof e.data === 'string') {
+          const msg = JSON.parse(e.data);
+          if (msg.type === 'meta') {
+            meta = msg;
+            buffers = [];
+            received = 0;
+            startTransferMetric('receive', peerId, meta.size);
+            updateProgress(true, `Receiving ${meta.name}...`, 0, 0, Infinity);
+          } else if (msg.type === 'cancel') {
+            cancelCurrentTransfer(false);
+          } else if (msg.type === 'eof') {
+            const blob = new Blob(buffers, { type: meta.fileType });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = meta.name;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 5000);
+            buffers = [];
+            activeTransfer = null;
+            updateProgress(false);
+          }
+        } else {
+          if (!activeTransfer || activeTransfer.cancelled) return;
+          buffers.push(e.data);
+          received += e.data.byteLength;
+          tickTransferMetric(`Receiving ${meta?.name || 'file'}...`, received);
+        }
+      };
+    }
+
+    async function sendFile(peerId) {
+      if (!selectedFile) return;
+
+      if (activeTransfer) {
+        cancelCurrentTransfer(true);
+      }
+
+      let dc = dataChannels[peerId];
+      if (!dc || dc.readyState !== 'open') {
+        const pc = createPeerConnection(peerId);
+        dc = pc.createDataChannel('file-transfer');
+        setupDataChannel(peerId, dc);
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        sendSignal(peerId, { type: 'offer', offer });
+
+        await new Promise((resolve, reject) => {
+          dc.onopen = resolve;
+          dc.onerror = reject;
+          dc.onclose = () => reject(new Error('Channel closed before open'));
+        });
+      }
+
+      startTransferMetric('send', peerId, selectedFile.size);
+      updateProgress(true, `Sending ${selectedFile.name}...`, 0, 0, Infinity);
+
+      try {
+        dc.send(JSON.stringify({
+          type: 'meta',
+          name: selectedFile.name,
+          size: selectedFile.size,
+          fileType: selectedFile.type
+        }));
+
+        const chunkSize = 16384;
+        let offset = 0;
+
+        while (offset < selectedFile.size) {
+          if (!activeTransfer || activeTransfer.cancelled || dc.readyState !== 'open') {
+            return;
+          }
+
+          if (dc.bufferedAmount > 65536) {
+            await new Promise((resolve) => {
+              dc.bufferedAmountLowThreshold = 16384;
+              const onLow = () => {
+                dc.removeEventListener('bufferedamountlow', onLow);
+                resolve();
+              };
+              const onClose = () => {
+                dc.removeEventListener('close', onClose);
+                resolve();
+              };
+              dc.addEventListener('bufferedamountlow', onLow);
+              dc.addEventListener('close', onClose);
+            });
+          }
+
+          if (!activeTransfer || activeTransfer.cancelled || dc.readyState !== 'open') {
+            return;
+          }
+
+          const slice = selectedFile.slice(offset, offset + chunkSize);
+          const buf = await slice.arrayBuffer();
+          dc.send(buf);
+          offset += buf.byteLength;
+          tickTransferMetric(`Sending ${selectedFile.name}...`, offset);
+        }
+
+        if (activeTransfer && !activeTransfer.cancelled && dc.readyState === 'open') {
+          dc.send(JSON.stringify({ type: 'eof' }));
+          activeTransfer = null;
+          setTimeout(() => {
+            if (!activeTransfer) updateProgress(false);
+          }, 600);
+        }
+      } catch {
+        cancelCurrentTransfer(false);
+      }
+    }
+
+    function updateProgress(show, text = '', pct = 0, bytesPerSec = 0, etaSec = Infinity) {
+      const wrap = document.getElementById('progressWrap');
+      wrap.style.display = show ? 'block' : 'none';
+      if (!show) return;
+
+      const mbPerSec = (bytesPerSec / (1024 * 1024)).toFixed(2);
+      document.getElementById('progressText').textContent = text;
+      document.getElementById('progressSpeed').textContent = `${mbPerSec} MB/s`;
+      document.getElementById('progressEta').textContent = formatDuration(etaSec);
+      document.getElementById('progressPercent').textContent = `${Math.round(pct)}%`;
+      document.getElementById('progressBar').value = pct;
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && channel) {
+        channel.track({ id: myId, label: myLabel });
+      }
+    });
+
+    initSignaling();
+  </script>
+</body>
+</html>
