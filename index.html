@@ -51,9 +51,16 @@
       justify-content: space-between;
       align-items: center;
       margin-bottom: 1.5rem;
+      gap: 0.5rem;
     }
 
     h1 { font-size: 1.35rem; font-weight: 600; letter-spacing: -0.02em; }
+
+    .header-actions {
+      display: flex;
+      gap: 0.45rem;
+      align-items: center;
+    }
 
     .icon-btn {
       background: var(--surface);
@@ -62,7 +69,12 @@
       padding: 0.45rem 0.75rem;
       border-radius: 10px;
       cursor: pointer;
-      font-size: 0.85rem;
+      font-size: 0.82rem;
+    }
+
+    .icon-btn.active {
+      border-color: var(--success);
+      color: var(--success);
     }
 
     .card {
@@ -81,6 +93,8 @@
       align-items: center;
       font-size: 0.85rem;
       color: var(--muted);
+      gap: 0.5rem;
+      flex-wrap: wrap;
     }
 
     .badge {
@@ -101,7 +115,7 @@
     .dropzone {
       border: 1.5px dashed var(--border);
       border-radius: 12px;
-      padding: 2rem 1rem;
+      padding: 1.75rem 1rem;
       text-align: center;
       cursor: pointer;
       transition: border-color 0.2s, background 0.2s;
@@ -112,8 +126,48 @@
       background: rgba(59, 130, 246, 0.06);
     }
 
-    .dropzone p { font-size: 0.95rem; margin-bottom: 0.35rem; }
-    .dropzone span { font-size: 0.8rem; color: var(--muted); }
+    .dropzone p { font-size: 0.95rem; margin-bottom: 0.35rem; font-weight: 500; }
+    .dropzone span { font-size: 0.8rem; color: var(--muted); display: block; }
+
+    .file-queue {
+      margin-top: 0.85rem;
+      display: none;
+      flex-direction: column;
+      gap: 0.4rem;
+      max-height: 150px;
+      overflow-y: auto;
+    }
+
+    .queue-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.8rem;
+      padding: 0.45rem 0.65rem;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      gap: 0.5rem;
+    }
+
+    .queue-name {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .queue-size {
+      color: var(--muted);
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .shake-hint {
+      margin-top: 0.8rem;
+      font-size: 0.78rem;
+      color: var(--muted);
+      text-align: center;
+    }
 
     .section-title {
       font-size: 0.8rem;
@@ -223,7 +277,10 @@
   <div class="container">
     <header>
       <h1>LAN Drop</h1>
-      <button class="icon-btn" id="themeToggle">Light Mode</button>
+      <div class="header-actions">
+        <button class="icon-btn" id="motionBtn" type="button" hidden>Enable Shake</button>
+        <button class="icon-btn" id="themeToggle" type="button">Light Mode</button>
+      </div>
     </header>
 
     <div class="card identity-bar">
@@ -233,10 +290,13 @@
 
     <div class="card">
       <div class="dropzone" id="dropzone">
-        <p id="fileLabel">Click or drag a file here to select</p>
-        <span id="fileMeta">Direct P2P transfer over local Wi-Fi</span>
-        <input type="file" id="fileInput" hidden />
+        <p id="fileLabel">Click or drag files here to select</p>
+        <span id="fileMeta">Supports multiple files • Direct P2P transfer</span>
+        <input type="file" id="fileInput" multiple hidden />
       </div>
+
+      <div class="file-queue" id="fileQueue"></div>
+      <div class="shake-hint" id="shakeHint">Select files and shake your device to send automatically</div>
 
       <div class="progress-wrap" id="progressWrap">
         <div class="progress-top">
@@ -270,14 +330,16 @@
     const myLabel = `${deviceType}-${myId}`;
     document.getElementById('myName').textContent = myLabel;
 
-    let selectedFile = null;
+    let selectedFiles = [];
+    let currentPeers = [];
     let channel = null;
     const connections = {};
     const dataChannels = {};
     const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 
-    // Active transfer tracking
-    let activeTransfer = null; // { role: 'send' | 'receive', peerId, totalBytes, transferredBytes, lastTime, lastBytes, smoothedSpeed, cancelled }
+    let activeTransfer = null;
+    let lastShakeTime = 0;
+    let motionEnabled = false;
 
     const themeBtn = document.getElementById('themeToggle');
     themeBtn.onclick = () => {
@@ -290,6 +352,7 @@
     const dropzone = document.getElementById('dropzone');
     const fileInput = document.getElementById('fileInput');
     const cancelBtn = document.getElementById('cancelBtn');
+    const motionBtn = document.getElementById('motionBtn');
 
     dropzone.onclick = () => fileInput.click();
     dropzone.ondragover = (e) => { e.preventDefault(); dropzone.classList.add('dragover'); };
@@ -297,20 +360,124 @@
     dropzone.ondrop = (e) => {
       e.preventDefault();
       dropzone.classList.remove('dragover');
-      if (e.dataTransfer.files.length) handleFileSelect(e.dataTransfer.files[0]);
+      if (e.dataTransfer.files.length) handleFilesSelect(e.dataTransfer.files);
     };
     fileInput.onchange = (e) => {
-      if (e.target.files.length) handleFileSelect(e.target.files[0]);
+      if (e.target.files.length) handleFilesSelect(e.target.files);
     };
 
     cancelBtn.onclick = () => cancelCurrentTransfer(true);
 
-    function handleFileSelect(file) {
-      selectedFile = file;
-      const sizeMB = (file.size / (1024 * 1024)).toFixed(2);
-      document.getElementById('fileLabel').textContent = file.name;
-      document.getElementById('fileMeta').textContent = `${sizeMB} MB • Ready to send`;
+    function formatBytesMB(bytes) {
+      return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function handleFilesSelect(fileList) {
+      selectedFiles = Array.from(fileList);
+      const totalBytes = selectedFiles.reduce((sum, f) => sum + f.size, 0);
+
+      if (selectedFiles.length === 1) {
+        document.getElementById('fileLabel').textContent = selectedFiles[0].name;
+        document.getElementById('fileMeta').textContent = `${formatBytesMB(totalBytes)} • Ready to send`;
+      } else {
+        document.getElementById('fileLabel').textContent = `${selectedFiles.length} files selected`;
+        document.getElementById('fileMeta').textContent = `${formatBytesMB(totalBytes)} total • Ready to send in sequence`;
+      }
+
+      const queueEl = document.getElementById('fileQueue');
+      queueEl.style.display = selectedFiles.length ? 'flex' : 'none';
+      queueEl.innerHTML = selectedFiles.map(f => `
+        <div class="queue-item">
+          <span class="queue-name">${escapeHtml(f.name)}</span>
+          <span class="queue-size">${formatBytesMB(f.size)}</span>
+        </div>
+      `).join('');
+
       document.querySelectorAll('.send-btn').forEach(btn => btn.disabled = false);
+      updateShakeHint();
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[c]));
+    }
+
+    // Shake-to-Send Setup
+    function updateShakeHint() {
+      const hint = document.getElementById('shakeHint');
+      if (!selectedFiles.length) {
+        hint.textContent = 'Select files and shake your device to send automatically';
+        return;
+      }
+      if (!currentPeers.length) {
+        hint.textContent = 'Waiting for another device on your network to shake & send...';
+        return;
+      }
+      const targetLabel = currentPeers[0].label;
+      hint.textContent = `Shake device to send ${selectedFiles.length} file(s) to ${targetLabel}`;
+    }
+
+    function onDeviceMotion(event) {
+      if (activeTransfer || !selectedFiles.length || !currentPeers.length) return;
+
+      const acc = event.acceleration && (event.acceleration.x !== null || event.acceleration.y !== null || event.acceleration.z !== null)
+        ? event.acceleration
+        : event.accelerationIncludingGravity;
+
+      if (!acc) return;
+      const x = acc.x || 0;
+      const y = acc.y || 0;
+      const z = acc.z || 0;
+
+      // Net acceleration magnitude; gravity (~9.8) is subtracted when using accelerationIncludingGravity
+      const rawMag = Math.sqrt(x * x + y * y + z * z);
+      const hasGravity = !event.acceleration || event.acceleration.x === null;
+      const magnitude = hasGravity ? Math.abs(rawMag - 9.81) : rawMag;
+
+      const SHAKE_THRESHOLD = 16;
+      const COOLDOWN_MS = 1800;
+      const now = Date.now();
+
+      if (magnitude > SHAKE_THRESHOLD && (now - lastShakeTime) > COOLDOWN_MS) {
+        lastShakeTime = now;
+        const targetPeerId = currentPeers[0].id;
+        document.getElementById('shakeHint').textContent = `Shake detected! Sending to ${currentPeers[0].label}...`;
+        sendFilesBatch(targetPeerId);
+      }
+    }
+
+    function attachMotionListener() {
+      if (motionEnabled) return;
+      window.addEventListener('devicemotion', onDeviceMotion, { passive: true });
+      motionEnabled = true;
+      motionBtn.textContent = 'Shake Ready';
+      motionBtn.classList.add('active');
+    }
+
+    function initShakeDetection() {
+      if (!('DeviceMotionEvent' in window)) {
+        document.getElementById('shakeHint').textContent = 'Motion sensor not available on this device';
+        return;
+      }
+
+      if (typeof DeviceMotionEvent.requestPermission === 'function') {
+        motionBtn.hidden = false;
+        motionBtn.onclick = async () => {
+          try {
+            const res = await DeviceMotionEvent.requestPermission();
+            if (res === 'granted') {
+              attachMotionListener();
+            } else {
+              document.getElementById('shakeHint').textContent = 'Motion permission denied';
+            }
+          } catch {
+            document.getElementById('shakeHint').textContent = 'Could not request motion permission';
+          }
+        };
+      } else {
+        attachMotionListener();
+      }
     }
 
     async function initSignaling() {
@@ -369,23 +536,25 @@
 
     function renderPeers(presenceState) {
       const list = document.getElementById('peersList');
-      const peers = Object.values(presenceState)
+      currentPeers = Object.values(presenceState)
         .flat()
         .filter(p => p.id !== myId);
 
-      if (peers.length === 0) {
+      updateShakeHint();
+
+      if (currentPeers.length === 0) {
         list.innerHTML = `<div class="empty-state">Open this page on another device on the same Wi-Fi...</div>`;
         return;
       }
 
-      list.innerHTML = peers.map(peer => `
+      list.innerHTML = currentPeers.map(peer => `
         <div class="peer-item">
           <div class="peer-info">
-            <strong>${peer.label}</strong>
+            <strong>${escapeHtml(peer.label)}</strong>
             <small>Connected via Local Network</small>
           </div>
-          <button class="send-btn" onclick="sendFile('${peer.id}')" ${selectedFile ? '' : 'disabled'}>
-            Send File
+          <button class="send-btn" onclick="sendFilesBatch('${peer.id}')" ${selectedFiles.length ? '' : 'disabled'}>
+            Send (${selectedFiles.length || 0})
           </button>
         </div>
       `).join('');
@@ -415,7 +584,7 @@
       return `ETA: ${hrs}h ${mins % 60}m`;
     }
 
-    function startTransferMetric(role, peerId, totalBytes) {
+    function startTransferMetric(role, peerId, totalBytes, extra = {}) {
       const now = performance.now();
       activeTransfer = {
         role,
@@ -425,7 +594,8 @@
         lastTime: now,
         lastBytes: 0,
         smoothedSpeed: null,
-        cancelled: false
+        cancelled: false,
+        ...extra
       };
       updateProgress(true, '', 0, 0, Infinity);
     }
@@ -441,7 +611,7 @@
       let speed = activeTransfer.smoothedSpeed ?? 0;
       if (elapsedSec >= 0.15) {
         const deltaBytes = Math.max(0, transferredBytes - activeTransfer.lastBytes);
-        const instantSpeed = deltaBytes / elapsedSec; // bytes/sec
+        const instantSpeed = deltaBytes / elapsedSec;
         speed = activeTransfer.smoothedSpeed === null
           ? instantSpeed
           : (activeTransfer.smoothedSpeed * 0.75) + (instantSpeed * 0.25);
@@ -458,14 +628,30 @@
       updateProgress(true, label, pct, speed, etaSec);
     }
 
+    async function cleanupWritableStream(stream, abort = true) {
+      if (!stream) return;
+      try {
+        if (abort && typeof stream.abort === 'function') {
+          await stream.abort();
+        } else if (typeof stream.close === 'function') {
+          await stream.close();
+        }
+      } catch {}
+    }
+
     function cancelCurrentTransfer(notifyPeer) {
       if (!activeTransfer) {
         updateProgress(false);
         return;
       }
 
-      const { peerId, role } = activeTransfer;
-      activeTransfer.cancelled = true;
+      const current = activeTransfer;
+      const { peerId, role, writable } = current;
+      current.cancelled = true;
+
+      if (writable) {
+        cleanupWritableStream(writable, true);
+      }
 
       if (notifyPeer) {
         const dc = dataChannels[peerId];
@@ -486,9 +672,26 @@
       activeTransfer = null;
       updateProgress(false);
       document.getElementById('fileMeta').textContent =
-        selectedFile
-          ? `${(selectedFile.size / (1024 * 1024)).toFixed(2)} MB • ${role === 'send' ? 'Transfer cancelled' : 'Ready to send'}`
+        selectedFiles.length
+          ? `${formatBytesMB(selectedFiles.reduce((s, f) => s + f.size, 0))} • ${role === 'send' ? 'Transfer cancelled' : 'Ready to send'}`
           : 'Transfer cancelled';
+      updateShakeHint();
+    }
+
+    async function openDiskWriter(meta) {
+      if (typeof window.showSaveFilePicker !== 'function') return null;
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: meta.name,
+          types: meta.fileType ? [{
+            description: 'Transferred File',
+            accept: { [meta.fileType]: [] }
+          }] : undefined
+        });
+        return await handle.createWritable();
+      } catch {
+        return null;
+      }
     }
 
     function setupDataChannel(peerId, dc) {
@@ -498,6 +701,7 @@
       let buffers = [];
       let meta = null;
       let received = 0;
+      let writeQueue = Promise.resolve();
 
       dc.onclose = () => {
         if (activeTransfer && activeTransfer.peerId === peerId && activeTransfer.role === 'receive') {
@@ -505,45 +709,74 @@
         }
       };
 
-      dc.onmessage = (e) => {
+      dc.onmessage = async (e) => {
         if (typeof e.data === 'string') {
           const msg = JSON.parse(e.data);
           if (msg.type === 'meta') {
+            if (activeTransfer?.writable) {
+              await cleanupWritableStream(activeTransfer.writable, false);
+            }
             meta = msg;
             buffers = [];
             received = 0;
-            startTransferMetric('receive', peerId, meta.size);
-            updateProgress(true, `Receiving ${meta.name}...`, 0, 0, Infinity);
+            writeQueue = Promise.resolve();
+
+            const writable = await openDiskWriter(meta);
+            startTransferMetric('receive', peerId, meta.size, {
+              writable,
+              useDisk: Boolean(writable)
+            });
+
+            const modeLabel = writable ? ' (Disk)' : '';
+            updateProgress(true, `Receiving ${meta.name}${modeLabel}...`, 0, 0, Infinity);
           } else if (msg.type === 'cancel') {
             cancelCurrentTransfer(false);
           } else if (msg.type === 'eof') {
-            const blob = new Blob(buffers, { type: meta.fileType });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = meta.name;
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(url), 5000);
+            await writeQueue;
+            if (!activeTransfer || activeTransfer.cancelled) return;
+
+            if (activeTransfer.useDisk && activeTransfer.writable) {
+              await cleanupWritableStream(activeTransfer.writable, false);
+              document.getElementById('fileMeta').textContent = `Saved ${meta.name} directly to disk`;
+            } else {
+              const blob = new Blob(buffers, { type: meta.fileType });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = meta.name;
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(url), 5000);
+            }
+
             buffers = [];
             activeTransfer = null;
             updateProgress(false);
           }
         } else {
           if (!activeTransfer || activeTransfer.cancelled) return;
-          buffers.push(e.data);
-          received += e.data.byteLength;
-          tickTransferMetric(`Receiving ${meta?.name || 'file'}...`, received);
+          const chunk = e.data;
+          received += chunk.byteLength;
+
+          if (activeTransfer.useDisk && activeTransfer.writable) {
+            const writer = activeTransfer.writable;
+            const currentReceived = received;
+            const fileLabel = `Receiving ${meta?.name || 'file'} (Disk)...`;
+            writeQueue = writeQueue.then(async () => {
+              if (!activeTransfer || activeTransfer.cancelled) return;
+              await writer.write(chunk);
+              tickTransferMetric(fileLabel, currentReceived);
+            }).catch(() => {
+              cancelCurrentTransfer(true);
+            });
+          } else {
+            buffers.push(chunk);
+            tickTransferMetric(`Receiving ${meta?.name || 'file'}...`, received);
+          }
         }
       };
     }
 
-    async function sendFile(peerId) {
-      if (!selectedFile) return;
-
-      if (activeTransfer) {
-        cancelCurrentTransfer(true);
-      }
-
+    async function ensureOpenChannel(peerId) {
       let dc = dataChannels[peerId];
       if (!dc || dc.readyState !== 'open') {
         const pc = createPeerConnection(peerId);
@@ -560,60 +793,76 @@
           dc.onclose = () => reject(new Error('Channel closed before open'));
         });
       }
+      return dc;
+    }
 
-      startTransferMetric('send', peerId, selectedFile.size);
-      updateProgress(true, `Sending ${selectedFile.name}...`, 0, 0, Infinity);
+    async function sendFilesBatch(peerId) {
+      if (!selectedFiles.length) return;
+      if (activeTransfer) cancelCurrentTransfer(true);
+
+      const batch = [...selectedFiles];
+      const totalBatchBytes = batch.reduce((sum, f) => sum + f.size, 0);
 
       try {
-        dc.send(JSON.stringify({
-          type: 'meta',
-          name: selectedFile.name,
-          size: selectedFile.size,
-          fileType: selectedFile.type
-        }));
+        const dc = await ensureOpenChannel(peerId);
+        startTransferMetric('send', peerId, totalBatchBytes, { batchIndex: 0, batchCount: batch.length });
 
+        let sentBeforeCurrentFile = 0;
         const chunkSize = 16384;
-        let offset = 0;
 
-        while (offset < selectedFile.size) {
-          if (!activeTransfer || activeTransfer.cancelled || dc.readyState !== 'open') {
-            return;
+        for (let i = 0; i < batch.length; i++) {
+          const file = batch[i];
+          if (!activeTransfer || activeTransfer.cancelled || dc.readyState !== 'open') return;
+
+          dc.send(JSON.stringify({
+            type: 'meta',
+            name: file.name,
+            size: file.size,
+            fileType: file.type
+          }));
+
+          let offset = 0;
+          const prefix = batch.length > 1 ? `[${i + 1}/${batch.length}] ` : '';
+          updateProgress(true, `Sending ${prefix}${file.name}...`, (sentBeforeCurrentFile / totalBatchBytes) * 100, activeTransfer.smoothedSpeed || 0, Infinity);
+
+          while (offset < file.size) {
+            if (!activeTransfer || activeTransfer.cancelled || dc.readyState !== 'open') return;
+
+            if (dc.bufferedAmount > 65536) {
+              await new Promise((resolve) => {
+                dc.bufferedAmountLowThreshold = 16384;
+                const onLow = () => {
+                  dc.removeEventListener('bufferedamountlow', onLow);
+                  resolve();
+                };
+                const onClose = () => {
+                  dc.removeEventListener('close', onClose);
+                  resolve();
+                };
+                dc.addEventListener('bufferedamountlow', onLow);
+                dc.addEventListener('close', onClose);
+              });
+            }
+
+            if (!activeTransfer || activeTransfer.cancelled || dc.readyState !== 'open') return;
+
+            const slice = file.slice(offset, offset + chunkSize);
+            const buf = await slice.arrayBuffer();
+            dc.send(buf);
+            offset += buf.byteLength;
+            tickTransferMetric(`Sending ${prefix}${file.name}...`, sentBeforeCurrentFile + offset);
           }
 
-          if (dc.bufferedAmount > 65536) {
-            await new Promise((resolve) => {
-              dc.bufferedAmountLowThreshold = 16384;
-              const onLow = () => {
-                dc.removeEventListener('bufferedamountlow', onLow);
-                resolve();
-              };
-              const onClose = () => {
-                dc.removeEventListener('close', onClose);
-                resolve();
-              };
-              dc.addEventListener('bufferedamountlow', onLow);
-              dc.addEventListener('close', onClose);
-            });
-          }
-
-          if (!activeTransfer || activeTransfer.cancelled || dc.readyState !== 'open') {
-            return;
-          }
-
-          const slice = selectedFile.slice(offset, offset + chunkSize);
-          const buf = await slice.arrayBuffer();
-          dc.send(buf);
-          offset += buf.byteLength;
-          tickTransferMetric(`Sending ${selectedFile.name}...`, offset);
-        }
-
-        if (activeTransfer && !activeTransfer.cancelled && dc.readyState === 'open') {
+          if (!activeTransfer || activeTransfer.cancelled || dc.readyState !== 'open') return;
           dc.send(JSON.stringify({ type: 'eof' }));
-          activeTransfer = null;
-          setTimeout(() => {
-            if (!activeTransfer) updateProgress(false);
-          }, 600);
+          sentBeforeCurrentFile += file.size;
         }
+
+        activeTransfer = null;
+        setTimeout(() => {
+          if (!activeTransfer) updateProgress(false);
+        }, 600);
+        updateShakeHint();
       } catch {
         cancelCurrentTransfer(false);
       }
@@ -638,6 +887,7 @@
       }
     });
 
+    initShakeDetection();
     initSignaling();
   </script>
 </body>
